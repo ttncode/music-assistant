@@ -1,7 +1,10 @@
 services:
   app:
     container_name: music-assistant
-    build: .
+    build:
+      context: .
+      # Docker's bridge network can be very slow on WSL2; apt-get times out there.
+      network: host
     ports:
       - "8000:8000"
     volumes:
