@@ -50,25 +50,26 @@ def test_rename_device(client, data_dir, get_ticket):
 def test_rename_device_forbidden(client, get_ticket):
     reg = client.post("/api/devices/register", json={"name": "Device A", "ticket": get_ticket()})
     dev_id = reg.json()["id"]
+    other_id = client.post("/api/devices/register", json={"name": "Device B", "ticket": get_ticket()}).json()["id"]
     res = client.patch(f"/api/devices/{dev_id}", json={"name": "Hacked"},
-                       headers={"X-Device-ID": "some-other-device"})
+                       headers={"X-Device-ID": other_id})
     assert res.status_code == 403
 
 
-def test_rename_device_not_found(client, get_ticket):
+def test_rename_unregistered_device_is_rejected(client, get_ticket):
     client.post("/api/devices/register", json={"name": "Device", "ticket": get_ticket()})
     res = client.patch("/api/devices/nonexistent-id", json={"name": "X"},
                        headers={"X-Device-ID": "nonexistent-id"})
-    assert res.status_code == 404
+    assert res.status_code == 401
 
 
 def test_clear_history(client, data_dir):
     from store import read_songs, write_songs
-    from models import SongsFile, Song, DeviceDownload
+    from models import SongsFile, Song, DeviceDownload, Device
     dev_id = "dev-abc"
     song = Song(title="T", url="https://youtube.com/watch?v=x", platform="youtube",
                 device_downloads={dev_id: DeviceDownload(name="Laptop", downloaded=True)})
-    write_songs(SongsFile(songs=[song], playlists=[], devices=[]), data_dir)
+    write_songs(SongsFile(songs=[song], playlists=[], devices=[Device(id=dev_id, name="Laptop")]), data_dir)
 
     res = client.delete(f"/api/devices/{dev_id}/history",
                         headers={"X-Device-ID": dev_id})
@@ -135,13 +136,14 @@ def test_unregister_device(client, data_dir, get_ticket):
 def test_unregister_device_forbidden(client, get_ticket):
     reg = client.post("/api/devices/register", json={"name": "Device A", "ticket": get_ticket()})
     dev_id = reg.json()["id"]
-    res = client.delete(f"/api/devices/{dev_id}", headers={"X-Device-ID": "some-other-device"})
+    other_id = client.post("/api/devices/register", json={"name": "Device B", "ticket": get_ticket()}).json()["id"]
+    res = client.delete(f"/api/devices/{dev_id}", headers={"X-Device-ID": other_id})
     assert res.status_code == 403
 
 
-def test_unregister_device_not_found(client):
+def test_unregister_unregistered_device_is_rejected(client):
     res = client.delete("/api/devices/nonexistent-id", headers={"X-Device-ID": "nonexistent-id"})
-    assert res.status_code == 404
+    assert res.status_code == 401
 
 
 def test_unregister_device_removes_its_device_downloads_entries(client, data_dir):

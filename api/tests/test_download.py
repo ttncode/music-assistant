@@ -2,7 +2,7 @@ import pytest
 from unittest.mock import patch
 from pathlib import Path
 from fastapi.testclient import TestClient
-from models import SongsFile, Song
+from models import SongsFile, Song, Device
 from store import write_songs, read_songs
 
 
@@ -101,16 +101,9 @@ def test_sanitize_rejects_empty_string():
 
 
 def test_get_file_path_does_not_escape_music_dir_with_dot_dot_playlist(tmp_path):
-    from services.downloader import get_file_path, download_song
-    from unittest.mock import patch
     music_dir = tmp_path / "music"
     music_dir.mkdir()
-    with patch("yt_dlp.YoutubeDL") as MockYDL:
-        instance = MockYDL.return_value.__enter__.return_value
-        instance.extract_info.return_value = {"title": "Escape Attempt"}
-        (music_dir / "_").mkdir(parents=True, exist_ok=True)
-        (music_dir / "_" / "Escape Attempt.mp3").write_text("fake")
-        result = download_song("https://youtube.com/watch?v=escape", "..", str(music_dir))
+    result = _download_with_fake_yt_dlp("https://youtube.com/watch?v=escape", "..", music_dir, "Escape Attempt")
     # must land inside music_dir/_, never in music_dir's parent
     assert str(music_dir / "_") in result
     assert ".." not in Path(result).parts
@@ -167,41 +160,53 @@ def test_get_file_path_with_stale_index_entry_returns_none_instead_of_raising(tm
     assert result is None
 
 
-def test_download_song_calls_yt_dlp(tmp_path):
+def _download_with_fake_yt_dlp(url, playlist, music_dir, title):
+    """Run download_song with yt-dlp replaced by a fake that writes <title>.mp3 where outtmpl points."""
     from services.downloader import download_song
-    mock_info = {"title": "Test Song"}
     with patch("yt_dlp.YoutubeDL") as MockYDL:
-        instance = MockYDL.return_value.__enter__.return_value
-        instance.extract_info.return_value = mock_info
-        # Create the expected MP3 so the function can write the sidecar
-        folder = tmp_path / "Chill"
-        folder.mkdir()
-        mp3 = folder / "Test Song.mp3"
-        mp3.write_text("fake")
-        result = download_song("https://youtube.com/watch?v=x", "Chill", str(tmp_path))
-    assert "Test Song.mp3" in result
+        def write_mp3(*args, **kwargs):
+            outtmpl = MockYDL.call_args[0][0]["outtmpl"]
+            (Path(outtmpl).parent / f"{title}.mp3").write_text(url)
+            return {"title": title}
+
+        MockYDL.return_value.__enter__.return_value.extract_info.side_effect = write_mp3
+        return download_song(url, playlist, str(music_dir))
+
+
+def test_download_song_calls_yt_dlp(tmp_path):
+    result = _download_with_fake_yt_dlp("https://youtube.com/watch?v=x", "Chill", tmp_path, "Test Song")
+
+    assert result == str(tmp_path / "Chill" / "Test Song.mp3")
+    assert Path(result).exists()
+    assert not list((tmp_path / "Chill").glob(".tmp-*"))
 
 
 def test_download_song_strips_special_characters_from_filename(tmp_path):
     """# and friends break naive file-URL parsing on some playback apps (e.g. iOS Bass Booster)."""
-    from services.downloader import download_song, _url_hash
-    mock_info = {"title": "Song #1 Live at #RiverFlowsInYouShow"}
-    with patch("yt_dlp.YoutubeDL") as MockYDL:
-        instance = MockYDL.return_value.__enter__.return_value
-        instance.extract_info.return_value = mock_info
-        folder = tmp_path / "Chill"
-        folder.mkdir()
-        # yt-dlp writes the file under the raw (unstripped) title first
-        raw_mp3 = folder / "Song #1 Live at #RiverFlowsInYouShow.mp3"
-        raw_mp3.write_text("fake")
-        result = download_song("https://youtube.com/watch?v=hashtag", "Chill", str(tmp_path))
+    from services.downloader import _url_hash
+    url = "https://youtube.com/watch?v=hashtag"
+
+    result = _download_with_fake_yt_dlp(url, "Chill", tmp_path, "Song #1 Live at #RiverFlowsInYouShow")
 
     assert "#" not in result
     assert Path(result).exists()
-    assert not raw_mp3.exists()
-
-    sidecar = folder / f".{_url_hash('https://youtube.com/watch?v=hashtag')}.done"
+    sidecar = tmp_path / "Chill" / f".{_url_hash(url)}.done"
     assert sidecar.read_text().strip() == result
+
+
+def test_download_song_keeps_both_files_when_two_songs_share_a_title(tmp_path):
+    first = _download_with_fake_yt_dlp("https://youtube.com/watch?v=one", "Chill", tmp_path, "Intro")
+    second = _download_with_fake_yt_dlp("https://youtube.com/watch?v=two", "Chill", tmp_path, "Intro")
+
+    assert first != second
+    assert Path(first).read_text() == "https://youtube.com/watch?v=one"
+    assert Path(second).read_text() == "https://youtube.com/watch?v=two"
+
+
+def test_download_song_raises_when_no_mp3_was_produced(tmp_path):
+    from services.downloader import download_song
+    with patch("yt_dlp.YoutubeDL"), pytest.raises(RuntimeError):
+        download_song("https://youtube.com/watch?v=none", "Chill", str(tmp_path))
 
 
 # --- Route tests ---
@@ -224,11 +229,12 @@ def client(monkeypatch, data_dir, music_dir):
     from config import get_settings
     get_settings.cache_clear()
     from main import app
+    _seed(data_dir, [])
     return TestClient(app)
 
 
-def _seed(data_dir, songs):
-    write_songs(SongsFile(songs=songs, playlists=["Pop"], devices=[]), data_dir)
+def _seed(data_dir, songs, playlists=("Pop",)):
+    write_songs(SongsFile(songs=songs, playlists=list(playlists), devices=[Device(id=DEV, name="Dev")]), data_dir)
 
 
 def _make_mp3(music_dir, playlist, filename):
@@ -352,7 +358,7 @@ def test_tiktok_download_adds_song_to_library(client, data_dir, music_dir):
 def test_tiktok_download_deduplicates_by_url(client, data_dir, music_dir):
     url = "https://www.tiktok.com/@user/video/456"
     existing = Song(title="Old", url=url, platform="tiktok", playlist="TikTok")
-    write_songs(SongsFile(songs=[existing], playlists=["TikTok"], devices=[]), data_dir)
+    _seed(data_dir, [existing], playlists=["TikTok"])
     mp3 = _make_mp3(music_dir, "TikTok", "Old.mp3")
 
     with patch("routers.download.get_file_path", return_value=str(mp3)), \
@@ -369,3 +375,46 @@ def test_tiktok_download_deduplicates_by_url(client, data_dir, music_dir):
     assert len(data.songs) == 1
     assert data.songs[0].device_downloads[DEV].downloaded is True
     assert data.playlist_sources.get("TikTok") == "tiktok"
+
+
+def test_serve_download_rejects_unregistered_device(client, data_dir, music_dir):
+    song = Song(title="S", url="https://youtube.com/watch?v=s", platform="youtube", playlist="Pop")
+    _seed(data_dir, [song])
+
+    res = client.get(f"/api/download/{song.id}?device_id=never-registered")
+
+    assert res.status_code == 401
+
+
+def test_prepare_keeps_changes_made_while_downloading(client, data_dir, music_dir):
+    song = Song(title="Slow", url="https://youtube.com/watch?v=slow", platform="youtube", playlist="Pop")
+    _seed(data_dir, [song])
+
+    def download_while_library_changes(*args, **kwargs):
+        data = read_songs(data_dir)
+        data.songs.append(Song(title="Added meanwhile", url="https://youtube.com/watch?v=meanwhile",
+                               platform="youtube", playlist="Pop"))
+        write_songs(data, data_dir)
+        return "unused.mp3"
+
+    with patch("routers.download.get_file_path", return_value=None), \
+         patch("routers.download.download_song", side_effect=download_while_library_changes):
+        res = client.post(f"/api/download/{song.id}/prepare", headers={"X-Device-ID": DEV})
+
+    assert res.status_code == 200
+    songs = read_songs(data_dir).songs
+    assert {s.title for s in songs} == {"Slow", "Added meanwhile"}
+    assert next(s for s in songs if s.id == song.id).prepared is True
+
+
+def test_prepare_replaces_url_title_of_link_added_song(client, data_dir, music_dir):
+    url = "https://youtube.com/watch?v=added"
+    song = Song(title=url, url=url, platform="youtube", playlist="Pop", manually_added=True, prepared=True)
+    _seed(data_dir, [song])
+    mp3 = _make_mp3(music_dir, "Pop", "Real Title.mp3")
+
+    with patch("routers.download.get_file_path", return_value=str(mp3)):
+        res = client.post(f"/api/download/{song.id}/prepare", headers={"X-Device-ID": DEV})
+
+    assert res.status_code == 200
+    assert read_songs(data_dir).songs[0].title == "Real Title"

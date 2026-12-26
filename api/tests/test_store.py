@@ -26,3 +26,24 @@ def test_write_creates_parent_dirs(tmp_path):
     write_songs(data, nested)
     result = read_songs(nested)
     assert result == SongsFile()
+
+
+def test_failed_write_keeps_previous_file_intact(data_dir, monkeypatch):
+    from pathlib import Path
+    from models import SongsFile, Device
+    from store import read_songs, write_songs
+    write_songs(SongsFile(devices=[Device(id="d1", name="Kept")]), data_dir)
+
+    def write_half_then_crash(self, text, *args, **kwargs):
+        with open(self, "w") as f:
+            f.write(text[: len(text) // 2])
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", write_half_then_crash)
+    try:
+        write_songs(SongsFile(devices=[Device(id="d2", name="Lost")]), data_dir)
+    except OSError:
+        pass
+    monkeypatch.undo()
+
+    assert [d.name for d in read_songs(data_dir).devices] == ["Kept"]

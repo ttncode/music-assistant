@@ -40,7 +40,7 @@ async def get_songs(
         if dd and dd.ignored:
             continue
         songs_out.append({
-            **s.model_dump(),
+            **s.model_dump(exclude={"device_downloads"}),
             "downloaded": dd.downloaded if dd else False,
         })
     playlists = list(data.playlists)

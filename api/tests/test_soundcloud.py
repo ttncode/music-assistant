@@ -1,4 +1,5 @@
 from unittest.mock import patch, MagicMock
+import pytest
 from services.soundcloud import fetch_soundcloud_playlists, _sets_url
 
 
@@ -95,10 +96,18 @@ def test_fetch_soundcloud_playlists_skips_entries_without_url():
     assert len(result) == 1
 
 
-def test_fetch_soundcloud_playlists_returns_empty_on_no_info():
+def test_fetch_soundcloud_playlists_raises_when_profile_unreadable():
     cm1, _ = _ctx(None)
 
-    with patch("services.soundcloud.yt_dlp.YoutubeDL", side_effect=[cm1]):
-        result = fetch_soundcloud_playlists("https://soundcloud.com/user")
+    with patch("services.soundcloud.yt_dlp.YoutubeDL", side_effect=[cm1]), pytest.raises(RuntimeError):
+        fetch_soundcloud_playlists("https://soundcloud.com/user")
 
-    assert result == []
+
+@pytest.mark.parametrize("set_detail", [None, {"title": "Valid", "entries": [None]}])
+def test_fetch_soundcloud_playlists_raises_on_partial_result(set_detail):
+    sets_page = {"entries": [{"_type": "url", "url": "https://soundcloud.com/user/sets/valid"}]}
+    cm1, _ = _ctx(sets_page)
+    cm2, _ = _ctx(set_detail)
+
+    with patch("services.soundcloud.yt_dlp.YoutubeDL", side_effect=[cm1, cm2]), pytest.raises(RuntimeError):
+        fetch_soundcloud_playlists("https://soundcloud.com/user")
