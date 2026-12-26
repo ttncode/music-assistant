@@ -74,4 +74,7 @@ if _DIST.exists():
 
     @app.get("/{path:path}", include_in_schema=False)
     async def serve_spa(path: str):
+        static_file = (_DIST / path).resolve()
+        if static_file.is_file() and static_file.is_relative_to(_DIST.resolve()):
+            return FileResponse(str(static_file))
         return FileResponse(str(_DIST / "index.html"))

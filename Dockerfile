@@ -2,7 +2,7 @@
 FROM node:20-alpine AS web-builder
 WORKDIR /web
 COPY web/package*.json ./
-RUN npm install
+RUN npm ci
 COPY web/ ./
 ARG APP_VERSION
 ENV APP_VERSION=$APP_VERSION

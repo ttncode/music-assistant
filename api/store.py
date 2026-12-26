@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from filelock import FileLock
 from models import SongsFile
@@ -21,4 +22,7 @@ def write_songs(data: SongsFile, data_dir: str) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     lock = FileLock(str(p) + ".lock")
     with lock:
-        p.write_text(data.model_dump_json(indent=2))
+        # Write beside the target, then swap: a crash mid-write must not leave a truncated songs.json.
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(data.model_dump_json(indent=2))
+        os.replace(tmp, p)

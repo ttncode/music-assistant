@@ -2,6 +2,7 @@ import asyncio
 import httpx
 from fastapi import APIRouter, Depends
 from config import Settings, get_settings
+from routers.auth import get_device_id
 
 router = APIRouter(prefix="/api/status", tags=["status"])
 
@@ -37,7 +38,7 @@ async def _check_soundcloud(profile_url: str) -> dict:
 
 
 @router.get("/providers")
-async def provider_status(settings: Settings = Depends(get_settings)):
+async def provider_status(_: str = Depends(get_device_id), settings: Settings = Depends(get_settings)):
     youtube, soundcloud = await asyncio.gather(
         _check_youtube(settings.youtube_api_key, settings.youtube_channel_id),
         _check_soundcloud(settings.soundcloud_profile_url),

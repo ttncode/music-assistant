@@ -3,6 +3,7 @@ import secrets
 from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from config import Settings, get_settings
+from store import read_songs
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -65,5 +66,14 @@ async def verify(
 
 
 # Reusable dependency for all protected routes
-async def get_device_id(x_device_id: str = Header(..., alias="X-Device-ID")) -> str:
+async def get_device_id(
+    x_device_id: str = Header(..., alias="X-Device-ID"),
+    settings: Settings = Depends(get_settings),
+) -> str:
+    require_registered_device(x_device_id, settings.data_dir)
     return x_device_id
+
+
+def require_registered_device(device_id: str, data_dir: str) -> None:
+    if not any(d.id == device_id for d in read_songs(data_dir).devices):
+        raise HTTPException(status_code=401, detail="Unknown device")

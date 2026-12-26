@@ -17,3 +17,11 @@ def _reset_auth_module_state():
     yield
     _pending_tickets.clear()
     _attempts.clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_download_slots():
+    import services.downloader as downloader
+    downloader._download_slots = None
+    yield
+    downloader._download_slots = None

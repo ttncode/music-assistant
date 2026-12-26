@@ -1,6 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
-from models import SongsFile, Song, DeviceDownload
+from models import SongsFile, Song, DeviceDownload, Device
 from store import write_songs
 
 
@@ -11,15 +11,32 @@ def client(monkeypatch, data_dir):
     from config import get_settings
     get_settings.cache_clear()
     from main import app
+    seed(data_dir, [])
     return TestClient(app)
 
 
 DEV = "device-123"
+OTHER_DEV = "other-device"
 HEADERS = {"X-Device-ID": DEV}
 
 
 def seed(data_dir, songs):
-    write_songs(SongsFile(songs=songs, playlists=["Chill"], devices=[]), data_dir)
+    devices = [Device(id=DEV, name="Dev"), Device(id=OTHER_DEV, name="Other")]
+    write_songs(SongsFile(songs=songs, playlists=["Chill"], devices=devices), data_dir)
+
+
+def test_unregistered_device_is_rejected(client):
+    res = client.get("/api/songs", headers={"X-Device-ID": "never-registered"})
+    assert res.status_code == 401
+
+
+def test_get_songs_does_not_expose_other_devices(client, data_dir):
+    song = Song(title="T", url="https://youtube.com/watch?v=leak", platform="youtube",
+                device_downloads={OTHER_DEV: DeviceDownload(name="Other", downloaded=True)})
+    seed(data_dir, [song])
+    res = client.get("/api/songs", headers=HEADERS)
+    assert "device_downloads" not in res.json()["songs"][0]
+    assert OTHER_DEV not in res.text
 
 
 def test_get_songs_empty(client):
@@ -56,7 +73,7 @@ def test_get_songs_still_shows_hidden_song_to_other_device(client, data_dir):
     song = Song(title="T", url="https://youtube.com/watch?v=hide2", platform="youtube",
                 device_downloads={DEV: DeviceDownload(name="Dev", ignored=True)})
     seed(data_dir, [song])
-    res = client.get("/api/songs", headers={"X-Device-ID": "other-device"})
+    res = client.get("/api/songs", headers={"X-Device-ID": OTHER_DEV})
     body = res.json()["songs"]
     assert len(body) == 1
     assert body[0]["downloaded"] is False

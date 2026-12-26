@@ -8,7 +8,7 @@ from routers.auth import get_device_id
 from routers.songs import detect_platform
 from services.youtube import fetch_youtube_playlists
 from services.soundcloud import fetch_soundcloud_playlists
-from services.downloader import download_song, get_file_path, _get_lock, remove_song_files, build_sidecar_index
+from services.downloader import download_song, download_slots, get_file_path, _get_lock, remove_song_files, build_sidecar_index
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +25,7 @@ async def trigger_sync(
 ):
     if _status["running"]:
         return {"message": "Sync already running"}
+    _status["running"] = True
     background_tasks.add_task(_run_sync, settings)
     return {"message": "Sync started"}
 
@@ -48,10 +49,10 @@ async def _auto_prepare_all(settings: Settings) -> None:
         else:
             missing.append(song)
 
-    sem = asyncio.Semaphore(settings.max_concurrent_downloads)
+    slots = download_slots(settings.max_concurrent_downloads)
 
     async def _download_one(song: Song) -> None:
-        async with sem, _get_lock(song.id):
+        async with _get_lock(song.id), slots:
             if get_file_path(song.url, song.playlist, settings.music_dir, index):
                 to_mark.add(song.id)
                 return
@@ -182,4 +183,5 @@ async def _run_sync(settings: Settings):
         if settings.auto_prepare:
             asyncio.create_task(_auto_prepare_all(settings))
     except Exception as e:
+        logger.exception("❌ [sync] failed")
         _status = {"running": False, "added": 0, "total": 0, "error": str(e)}

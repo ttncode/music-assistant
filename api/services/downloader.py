@@ -1,5 +1,6 @@
 import asyncio
 import re
+import shutil
 from pathlib import Path
 import yt_dlp
 
@@ -10,6 +11,21 @@ def _get_lock(song_id: str) -> asyncio.Lock:
     if song_id not in _download_locks:
         _download_locks[song_id] = asyncio.Lock()
     return _download_locks[song_id]
+
+
+_download_slots: asyncio.Semaphore | None = None
+
+
+def download_slots(max_concurrent: int) -> asyncio.Semaphore:
+    """The one limit shared by every download path. Sized by the first caller.
+
+    Take the song's lock before a slot, never the reverse: mixed order deadlocks
+    once every slot is held by a task waiting for a lock.
+    """
+    global _download_slots
+    if _download_slots is None:
+        _download_slots = asyncio.Semaphore(max_concurrent)
+    return _download_slots
 
 
 def _sanitize(name: str) -> str:
@@ -120,12 +136,14 @@ def download_song(url: str, playlist: str, music_dir: str) -> str:
     """Download url as MP3 320kbps to music_dir/playlist/. Returns path to MP3."""
     safe_playlist = _sanitize(playlist)
     folder = Path(music_dir) / safe_playlist
-    folder.mkdir(parents=True, exist_ok=True)
-    out_tmpl = str(folder / "%(title)s.%(ext)s")
+    # Each download gets its own staging folder: two songs with the same title
+    # would otherwise write, and overwrite, the same file.
+    staging = folder / f".tmp-{_url_hash(url)}"
+    staging.mkdir(parents=True, exist_ok=True)
 
     ydl_opts = {
         "format": "bestaudio/best",
-        "outtmpl": out_tmpl,
+        "outtmpl": str(staging / "%(title)s.%(ext)s"),
         "postprocessors": [
             {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "320"},
             {"key": "FFmpegMetadata", "add_metadata": True},
@@ -139,14 +157,18 @@ def download_song(url: str, playlist: str, music_dir: str) -> str:
         },
     }
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        title = info.get("title", "unknown")
-        downloaded_path = folder / f"{yt_dlp.utils.sanitize_filename(title)}.mp3"
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.extract_info(url, download=True)
 
-    final_path = folder / f"{_strip_special_chars(downloaded_path.stem)}.mp3"
-    if final_path != downloaded_path:
-        downloaded_path.rename(final_path)
+        staged_mp3s = list(staging.glob("*.mp3"))
+        if not staged_mp3s:
+            raise RuntimeError("Download produced no MP3")
+
+        final_path = _choose_mp3_path(folder, _strip_special_chars(staged_mp3s[0].stem), url)
+        staged_mp3s[0].replace(final_path)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     mp3_path = str(final_path)
 
     # Write sidecar so get_file_path can find this file later
@@ -154,6 +176,20 @@ def download_song(url: str, playlist: str, music_dir: str) -> str:
     sidecar.write_text(mp3_path)
 
     return mp3_path
+
+
+def _choose_mp3_path(folder: Path, stem: str, url: str) -> Path:
+    """Return folder/stem.mp3, or a name carrying the URL hash when another song already owns that file."""
+    path = folder / f"{stem}.mp3"
+    own_sidecar = f".{_url_hash(url)}.done"
+
+    owned_by_another_song = any(
+        sidecar.name != own_sidecar and sidecar.read_text().strip() == str(path)
+        for sidecar in folder.glob(".*.done")
+    )
+    if owned_by_another_song:
+        return folder / f"{stem} ({_url_hash(url)[:6]}).mp3"
+    return path
 
 
 def remove_song_files(url: str, playlist: str, music_dir: str) -> None:

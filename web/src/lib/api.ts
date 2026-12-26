@@ -1,4 +1,4 @@
-import { getDevice } from './device'
+import { getDevice, clearDevice } from './device'
 
 function headers(): HeadersInit {
   const device = getDevice()
@@ -13,6 +13,11 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
     headers: headers(),
     body: body !== undefined ? JSON.stringify(body) : undefined,
   })
+  if (res.status === 401 && getDevice()) {
+    // The server no longer knows this device: drop it so the app reopens on the access-code screen.
+    clearDevice()
+    window.location.reload()
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }))
     throw new Error(err.detail ?? 'Request failed')
