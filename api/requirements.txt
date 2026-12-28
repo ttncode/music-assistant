@@ -3,7 +3,9 @@ uvicorn[standard]==0.32.1
 pydantic-settings==2.6.1
 filelock==3.16.1
 httpx==0.28.1
-yt-dlp==2026.12.12
+yt-dlp[default]==2026.12.12
+# JavaScript runtime yt-dlp needs for YouTube; without it downloads randomly fail with 403.
+deno==2.9.10
 curl_cffi==0.15.0
 pytest==8.3.4
 pytest-asyncio==0.24.0
