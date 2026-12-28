@@ -148,7 +148,7 @@ To run the backend tests:
 
 ```bash
 cd api
-PYTHONPATH=. venv/bin/pytest tests/ -q
+PYTHONPATH=. .venv/bin/pytest tests/ -q
 ```
 
 ## Tech Stack
